@@ -24,6 +24,44 @@ PROBE_TIMEOUT_S = 60
 FRAME_TIMEOUT_S = 120
 
 
+@dataclass(frozen=True)
+class Band:
+    """A region of the frame, as fractions of its height and width."""
+
+    top: float
+    bottom: float = 1.0
+    left: float = 0.0
+    right: float = 1.0
+
+
+# Some channels (Star Plus on Anupamaa) lift the subtitle to the top of the
+# frame while a lower-third graphic - credits, a promo, the disclaimer - holds
+# the bottom. The top band is the upper quarter without its corners, where the
+# channel logo and the show's name tag sit.
+TOP_BAND = Band(top=0.0, bottom=0.25, left=0.15, right=0.85)
+
+
+def _as_band(band: float | Band) -> Band:
+    """A bare float is the top edge of a full-width band reaching the bottom."""
+    return band if isinstance(band, Band) else Band(top=band)
+
+
+def band_rect(width: int, height: int, band: float | Band) -> tuple[int, int, int, int]:
+    """(crop width, crop height, x, y) of a band, its height even-sized for codecs."""
+    b = _as_band(band)
+    if b.bottom >= 1.0:
+        crop_h, y = band_crop(height, b.top)
+    else:
+        crop_h = int(height * (b.bottom - b.top))
+        crop_h -= crop_h % 2
+        y = int(height * b.top)
+    if b.left <= 0.0 and b.right >= 1.0:
+        return width, crop_h, 0, y
+    crop_w = int(width * (b.right - b.left))
+    crop_w -= crop_w % 2
+    return crop_w, crop_h, int(width * b.left), y
+
+
 @dataclass
 class VideoInfo:
     width: int
@@ -61,6 +99,17 @@ def probe(video: Path) -> VideoInfo:
     )
 
 
+def scaled_band_size(
+    width: int, height: int, band: float | Band, out_width: int = DEFAULT_OUT_WIDTH
+) -> tuple[int, int]:
+    """(width, height) of a band at detection scale, where the full frame is
+    ``out_width`` wide. Both even-sized for codecs."""
+    crop_w, crop_h, _, _ = band_rect(width, height, band)
+    out_w = int(crop_w * out_width / width)
+    out_h = int(crop_h * out_width / width)
+    return out_w - out_w % 2, out_h - out_h % 2
+
+
 def band_crop(height: int, band_top: float) -> tuple[int, int]:
     """(crop height, y offset) for the subtitle band, even-sized for codecs."""
     crop_h = int(height * (1.0 - band_top))
@@ -71,17 +120,20 @@ def band_crop(height: int, band_top: float) -> tuple[int, int]:
 def iter_band_frames(
     video: Path,
     fps: float = DEFAULT_FPS,
-    band_top: float = DEFAULT_BAND_TOP,
+    band_top: float | Band = DEFAULT_BAND_TOP,
     out_width: int = DEFAULT_OUT_WIDTH,
 ) -> Iterator[tuple[float, np.ndarray]]:
-    """Yield (timestamp, grayscale band) at ``fps`` for the whole video."""
+    """Yield (timestamp, grayscale band) at ``fps`` for the whole video.
+
+    ``out_width`` is the scaled width of the full frame, so a narrower band
+    comes out narrower at the same scale and text keeps the same pixel size.
+    """
     info = probe(video)
-    crop_h, y = band_crop(info.height, band_top)
-    out_h = int(crop_h * out_width / info.width)
-    out_h -= out_h % 2
+    crop_w, crop_h, x, y = band_rect(info.width, info.height, band_top)
+    out_w, out_h = scaled_band_size(info.width, info.height, band_top, out_width)
     # neighbor scaling keeps text pixels at full brightness; bilinear would
     # average thin anti-aliased strokes down below the binarize threshold
-    vf = f"crop=iw:{crop_h}:0:{y},fps={fps},scale={out_width}:{out_h}:flags=neighbor"
+    vf = f"crop={crop_w}:{crop_h}:{x}:{y},fps={fps},scale={out_w}:{out_h}:flags=neighbor"
     cmd = [
         "ffmpeg",
         "-v",
@@ -98,14 +150,14 @@ def iter_band_frames(
     ]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
     assert proc.stdout is not None
-    frame_bytes = out_width * out_h
+    frame_bytes = out_w * out_h
     index = 0
     try:
         while True:
             buf = proc.stdout.read(frame_bytes)
             if len(buf) < frame_bytes:
                 break
-            frame = np.frombuffer(buf, dtype=np.uint8).reshape(out_h, out_width)
+            frame = np.frombuffer(buf, dtype=np.uint8).reshape(out_h, out_w)
             yield index / fps, frame
             index += 1
     finally:
@@ -114,11 +166,11 @@ def iter_band_frames(
 
 
 def extract_band_frame(
-    video: Path, t: float, band_top: float = DEFAULT_BAND_TOP
+    video: Path, t: float, band_top: float | Band = DEFAULT_BAND_TOP
 ) -> np.ndarray:
     """Native-resolution grayscale band at time ``t`` (for OCR)."""
     info = probe(video)
-    crop_h, y = band_crop(info.height, band_top)
+    crop_w, crop_h, x, y = band_rect(info.width, info.height, band_top)
     cmd = [
         "ffmpeg",
         "-v",
@@ -130,7 +182,7 @@ def extract_band_frame(
         "-frames:v",
         "1",
         "-vf",
-        f"crop=iw:{crop_h}:0:{y}",
+        f"crop={crop_w}:{crop_h}:{x}:{y}",
         "-f",
         "rawvideo",
         "-pix_fmt",
@@ -140,6 +192,6 @@ def extract_band_frame(
     out = subprocess.run(
         cmd, capture_output=True, check=True, timeout=FRAME_TIMEOUT_S
     ).stdout
-    if len(out) < crop_h * info.width:
+    if len(out) < crop_h * crop_w:
         raise ValueError(f"no frame at {t:.3f}s in {video}")
-    return np.frombuffer(out[: crop_h * info.width], dtype=np.uint8).reshape(crop_h, info.width)
+    return np.frombuffer(out[: crop_h * crop_w], dtype=np.uint8).reshape(crop_h, crop_w)

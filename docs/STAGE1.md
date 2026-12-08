@@ -75,6 +75,13 @@ flowchart TD
     L --> M["SubtitleEvent list:<br/>start, end, text, confidence"]
 ```
 
+The same steps then run on a second band: the top quarter of the frame,
+without its corners (`TOP_BAND` in sampler.py). Some channels move the subtitle
+to the top while credits or a promo hold the bottom (Star Plus does this on
+Anupamaa). The top of a frame is mostly scenery, so a top-band event is kept
+only when its text block ends well above the band's lower edge (scenery the
+band cuts through runs into it) and OCR reads at least two words from it. An empty top read is dropped, not kept as "unreadable".
+
 Two passes over the video are needed because chrome can only be judged
 against the *whole* timeline (pass A), and events are then detected on
 chrome-free masks (pass B). Frames stream from an ffmpeg pipe - nothing is
