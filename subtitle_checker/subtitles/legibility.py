@@ -27,6 +27,7 @@ import numpy as np
 
 from subtitle_checker.artifacts import SubtitleEvent
 from subtitle_checker.subtitles.masks import binarize, text_mask
+from subtitle_checker.subtitles.nondialogue import is_subtitle_line
 
 # Percentiles standing in for the text strokes (high) and the local background
 # (low). Robust ends, not min/max, so one speck of glare or shadow cannot swing
@@ -201,7 +202,7 @@ def video_legibility(
             score=line_score(e.legibility),
         )
         for e in events
-        if e.legibility is not None and e.text.strip()
+        if e.legibility is not None and is_subtitle_line(e.text)
     ]
     if not lines:
         return None

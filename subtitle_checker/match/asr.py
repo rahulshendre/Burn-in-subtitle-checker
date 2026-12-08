@@ -28,6 +28,7 @@ from rapidfuzz.fuzz import token_set_ratio
 from subtitle_checker.artifacts import AudioRegion, CheckResult, SubtitleEvent, Verdict
 from subtitle_checker.match.scoring import combined_score
 from subtitle_checker.match.structural import event_has_speech
+from subtitle_checker.subtitles.nondialogue import non_dialogue_reason
 
 SAMPLE_RATE = 16_000
 # A little grace so the first/last word of a line is not clipped from the window.
@@ -156,6 +157,8 @@ def _heard_line(
     untrusted or too-short OCR, an empty window, or the ASR heard nothing. The
     shared trust gate behind both the flags and the report ledger.
     """
+    if non_dialogue_reason(event.text):
+        return None  # credits or a sound caption - no words to compare
     if not event_has_speech(event, regions):
         return None  # no speech to transcribe - structural's call
     if event.confidence < min_ocr_conf or len(event.text.split()) < min_words:
@@ -256,7 +259,9 @@ def skipped_lines(
     for event in events:
         if claimed(event):
             continue
-        if regions is not None and not event_has_speech(event, regions):
+        if non_dialogue := non_dialogue_reason(event.text):
+            reason = non_dialogue
+        elif regions is not None and not event_has_speech(event, regions):
             reason = "No speech heard under this subtitle"
         elif event.confidence < min_ocr_conf:
             reason = (

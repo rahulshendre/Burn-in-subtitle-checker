@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from subtitle_checker.artifacts import SubtitleEvent
+from subtitle_checker.subtitles.nondialogue import is_subtitle_line
 from subtitle_checker.subtitles.legibility import (
     BAND_CLEAR,
     CONTRAST_RATIO_GOOD,
@@ -65,7 +66,7 @@ def legibility_advice(events: list[SubtitleEvent]) -> list[LineAdvice]:
     """
     advice: list[LineAdvice] = []
     for event in events:
-        if event.legibility is None or not event.text.strip():
+        if event.legibility is None or not is_subtitle_line(event.text):
             continue
         if line_score(event.legibility) >= BAND_CLEAR:
             continue

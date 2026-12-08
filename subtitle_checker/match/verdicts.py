@@ -29,6 +29,7 @@ from subtitle_checker.artifacts import AudioRegion, CheckResult, SubtitleEvent, 
 from subtitle_checker.match.align import AlignmentScore
 from subtitle_checker.match.scoring import combined_score
 from subtitle_checker.match.structural import event_has_speech
+from subtitle_checker.subtitles.nondialogue import non_dialogue_reason
 
 # Below this alignment score the words are treated as not spoken here. Set well
 # under the correct-speech band (~0.6-0.75 on real clips) with room for
@@ -71,6 +72,8 @@ def check_alignment(
     results: list[CheckResult] = []
     for s in scores:
         event = SubtitleEvent(s.start, s.end, s.text, s.ocr_confidence)
+        if non_dialogue_reason(s.text):
+            continue  # credits or a sound caption - no words to compare
         if not event_has_speech(event, regions):
             continue  # no speech beneath it - structural's call (ORPHAN / UNCHECKABLE)
         if s.score is None:

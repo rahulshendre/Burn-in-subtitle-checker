@@ -25,6 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from subtitle_checker.artifacts import SubtitleEvent
+from subtitle_checker.subtitles.nondialogue import is_subtitle_line
 
 # The two caps from PlanetRead's Hindi subtitle guidelines the tool can verify
 # from a burned-in frame.
@@ -117,9 +118,9 @@ def check_compliance(events: list[SubtitleEvent], lang: str = "hi") -> VideoComp
     """Grade a video's readable subtitles against the checkable guidelines.
 
     Only lines OCR could read are graded - a band with no readable caption has no
-    text to measure. Returns None when nothing readable was found.
+    text to measure - and on-screen credits or promos are not subtitles. Returns None when nothing readable was found.
     """
-    lines = [line_compliance(e) for e in events if e.text.strip()]
+    lines = [line_compliance(e) for e in events if is_subtitle_line(e.text)]
     if not lines:
         return None
     return VideoCompliance(

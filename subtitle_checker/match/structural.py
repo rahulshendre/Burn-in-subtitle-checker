@@ -17,6 +17,7 @@ Subtitles that do have speech under them are left untouched; verifying that the
 from __future__ import annotations
 
 from subtitle_checker.artifacts import AudioKind, AudioRegion, CheckResult, SubtitleEvent, Verdict
+from subtitle_checker.subtitles.nondialogue import non_dialogue_reason
 
 # Shortest stretch of uncovered speech worth flagging. A real dropped line is a
 # whole utterance; below this it is a breath, a between-lines pause, or VAD
@@ -118,6 +119,8 @@ def check_structural(
             continue
         if not event.text.strip():
             continue  # OCR read no subtitle here - nothing to make a claim about
+        if non_dialogue_reason(event.text):
+            continue  # credits or a sound caption - no speech to expect under it
         if event_has_speech(event, regions):
             continue  # has dialogue - Stage 3 checks the words
         music = _kind_overlap(event, regions, AudioKind.MUSIC)
