@@ -220,15 +220,17 @@ class SarvamVisionOcr:
 
 
 def _start_vision_job(client, png_path: str, lang: str):
-    """Create + start one Vision job, retrying past a 429 rate limit.
+    """Create + start one Vision job, retrying past a 429 or a dropped connection.
 
     A long clip fires one job per band in quick succession and the endpoint
-    429s a burst. Retry with backoff (Retry-After if the server sends one, else
-    exponential) so the run rides out the limit instead of crashing. A 429 that
-    outlasts every retry propagates.
+    429s a burst. The connection can also drop mid-request (`Connection reset
+    by peer`), which crashed a whole run on 2026-12-08. Retry both with backoff
+    (Retry-After if the server sends one, else exponential) so the run rides
+    them out. An error that outlasts every retry propagates.
     """
     import time
 
+    import httpx
     from sarvamai.errors.too_many_requests_error import TooManyRequestsError
 
     for attempt in range(SARVAM_VISION_MAX_RETRIES + 1):
@@ -239,7 +241,7 @@ def _start_vision_job(client, png_path: str, lang: str):
             job.upload_file(png_path)
             job.start()
             return job
-        except TooManyRequestsError:
+        except (TooManyRequestsError, httpx.TransportError):
             if attempt >= SARVAM_VISION_MAX_RETRIES:
                 raise
             time.sleep(_vision_retry_after(attempt))
@@ -257,7 +259,6 @@ def _sarvam_vision_blocks(client, band: np.ndarray, lang: str) -> list[str]:
     The band is written to a temporary PNG (the job takes a file), OCR'd, and
     the result ZIP's per-page JSON is read back in reading order.
     """
-    import json
     import tempfile
     import zipfile
     from pathlib import Path
@@ -277,12 +278,26 @@ def _sarvam_vision_blocks(client, band: np.ndarray, lang: str) -> list[str]:
         extracted = tmp / "unzipped"
         with zipfile.ZipFile(zpath) as zf:
             zf.extractall(extracted)
-        json_dir = extracted / "metadata" if (extracted / "metadata").exists() else extracted
-        texts: list[str] = []
-        for jf in sorted(json_dir.glob("*.json")):
-            data = json.loads(jf.read_text(encoding="utf-8"))
-            for block in sorted(data.get("blocks", []), key=lambda b: b.get("reading_order", 0)):
-                text = block.get("text", "").strip()
-                if text:
-                    texts.append(text)
+        return _vision_zip_blocks(extracted)
+
+
+def _vision_zip_blocks(extracted) -> list[str]:
+    """Text blocks from an unzipped Vision job, in page and reading order.
+
+    Sarvam has shipped two layouts: page JSONs in a top-level ``metadata/``
+    folder, and (since late November 2026) the same folder nested one level
+    down under a per-document folder, with a block-less ``manifest.json`` at
+    the root. Search for ``metadata/`` at any depth; fall back to JSONs at the
+    root for a flat zip.
+    """
+    import json
+
+    pages = sorted(extracted.rglob("metadata/*.json")) or sorted(extracted.glob("*.json"))
+    texts: list[str] = []
+    for jf in pages:
+        data = json.loads(jf.read_text(encoding="utf-8"))
+        for block in sorted(data.get("blocks", []), key=lambda b: b.get("reading_order", 0)):
+            text = block.get("text", "").strip()
+            if text:
+                texts.append(text)
     return texts

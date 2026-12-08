@@ -141,10 +141,11 @@ class _FakeJob:
 
 
 class _FakeDocIntel:
-    """A create_job that 429s a set number of times, then returns a job."""
+    """A create_job that fails a set number of times, then returns a job."""
 
-    def __init__(self, fails: int) -> None:
+    def __init__(self, fails: int, error=None) -> None:
         self._fails = fails
+        self._error = error
         self.calls = 0
 
     def create_job(self, **_kwargs) -> _FakeJob:
@@ -152,13 +153,13 @@ class _FakeDocIntel:
 
         self.calls += 1
         if self.calls <= self._fails:
-            raise TooManyRequestsError(headers={}, body={})
+            raise self._error or TooManyRequestsError(headers={}, body={})
         return _FakeJob()
 
 
 class _FakeClient:
-    def __init__(self, fails: int) -> None:
-        self.document_intelligence = _FakeDocIntel(fails)
+    def __init__(self, fails: int, error=None) -> None:
+        self.document_intelligence = _FakeDocIntel(fails, error)
 
 
 def test_vision_job_retries_on_429_then_succeeds(monkeypatch) -> None:
@@ -171,6 +172,19 @@ def test_vision_job_retries_on_429_then_succeeds(monkeypatch) -> None:
     _start_vision_job(client, "band.png", "hi-IN")
     assert client.document_intelligence.calls == 3  # two 429s retried, third ok
     assert len(slept) == 2
+
+
+def test_vision_job_retries_a_dropped_connection(monkeypatch) -> None:
+    import httpx
+
+    from subtitle_checker.subtitles.ocr import _start_vision_job
+
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    reset = httpx.ReadError("[Errno 54] Connection reset by peer")
+    client = _FakeClient(fails=1, error=reset)
+
+    _start_vision_job(client, "band.png", "hi-IN")
+    assert client.document_intelligence.calls == 2  # the reset retried, then ok
 
 
 def test_vision_job_raises_after_exhausting_retries(monkeypatch) -> None:
@@ -199,3 +213,52 @@ def test_vision_retry_after_grows_exponentially() -> None:
 
     assert _vision_retry_after(0) == SARVAM_VISION_BACKOFF_S
     assert _vision_retry_after(2) == SARVAM_VISION_BACKOFF_S * 4
+
+
+def _write_page(path, blocks) -> None:
+    import json
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"blocks": blocks}), encoding="utf-8")
+
+
+_BLOCKS = [
+    {"text": "दूसरी पंक्ति", "reading_order": 2},
+    {"text": "पहली पंक्ति", "reading_order": 1},
+    {"text": "  ", "reading_order": 3},
+]
+
+
+def test_vision_zip_reads_top_level_metadata_layout(tmp_path) -> None:
+    from subtitle_checker.subtitles.ocr import _vision_zip_blocks
+
+    _write_page(tmp_path / "metadata" / "page_001.json", _BLOCKS)
+    assert _vision_zip_blocks(tmp_path) == ["पहली पंक्ति", "दूसरी पंक्ति"]
+
+
+def test_vision_zip_reads_nested_per_document_layout(tmp_path) -> None:
+    # The layout Sarvam switched to in November 2026: a block-less manifest at
+    # the root and the page JSONs one folder down.
+    from subtitle_checker.subtitles.ocr import _vision_zip_blocks
+
+    (tmp_path / "manifest.json").write_text('{"files": ["band.png"]}', encoding="utf-8")
+    (tmp_path / "band.png").mkdir()
+    (tmp_path / "band.png" / "band.md").write_text("पहली पंक्ति", encoding="utf-8")
+    _write_page(tmp_path / "band.png" / "metadata" / "page_001.json", _BLOCKS)
+    assert _vision_zip_blocks(tmp_path) == ["पहली पंक्ति", "दूसरी पंक्ति"]
+
+
+def test_vision_zip_reads_flat_layout(tmp_path) -> None:
+    from subtitle_checker.subtitles.ocr import _vision_zip_blocks
+
+    _write_page(tmp_path / "page_001.json", _BLOCKS)
+    assert _vision_zip_blocks(tmp_path) == ["पहली पंक्ति", "दूसरी पंक्ति"]
+
+
+def test_vision_zip_keeps_page_order(tmp_path) -> None:
+    from subtitle_checker.subtitles.ocr import _vision_zip_blocks
+
+    root = tmp_path / "band.png" / "metadata"
+    _write_page(root / "page_002.json", [{"text": "दो", "reading_order": 1}])
+    _write_page(root / "page_001.json", [{"text": "एक", "reading_order": 1}])
+    assert _vision_zip_blocks(tmp_path) == ["एक", "दो"]
