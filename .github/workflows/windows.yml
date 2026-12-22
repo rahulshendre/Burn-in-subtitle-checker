@@ -1,13 +1,13 @@
 # Windows check and build (no Windows machine needed). Runs on every push to
-# feat/windows-app, feat/usability-fixes and fix/user-testing-findings, or by hand from the Actions tab once this file is on the
-# default branch. The tests and the build run side by side: the build makes
+# feat/windows-app, feat/usability-fixes, fix/user-testing-findings and fix/long-speech-spans, or by
+# hand from the Actions tab once this file is on the default branch. The tests and the build run side by side: the build makes
 # Subtitle-Checker-Setup.exe, installs it silently, checks the app starts and
 # serves its page, and attaches the installer to the run as an artifact.
 name: windows
 
 on:
   push:
-    branches: [feat/windows-app, feat/usability-fixes, fix/user-testing-findings]
+    branches: [feat/windows-app, feat/usability-fixes, fix/user-testing-findings, fix/long-speech-spans]
   workflow_dispatch:
     inputs:
       package:
