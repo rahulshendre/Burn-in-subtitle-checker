@@ -17,6 +17,7 @@ OCR, long enough) are checked, and a blank transcript abstains.
 from __future__ import annotations
 
 import io
+import math
 import os
 import wave
 from dataclasses import replace
@@ -62,6 +63,10 @@ SARVAM_URL = "https://api.sarvam.ai/speech-to-text"
 # English and expanded language support, same transcribe mode, same endpoint).
 SARVAM_MODEL = "saaras:v4"
 SARVAM_MODE = "transcribe"
+# The sync endpoint refuses a clip over 30 s with a 400. A subtitle window never
+# gets near that, but a MISSING span is as long as the unsubtitled speech it
+# covers (39.5 s on a real episode), so longer audio goes up in parts.
+SARVAM_MAX_CLIP_S = 29.0
 # The sync endpoint rate-limits a fast burst of per-line calls with a 429. A long
 # clip has dozens of lines, so a naive loop trips it and crashes the run mid-way.
 # Back off and retry instead: honour the server's Retry-After when it sends one,
@@ -81,13 +86,19 @@ class SarvamAsr:
 
     Reads SARVAM_API_KEY from the environment and never stores it. `lang` is
     Sarvam's BCP-47 code (hi-IN, kn-IN, mr-IN). The sync endpoint is short-audio
-    only, which is exactly what a per-subtitle window is.
+    only: a per-subtitle window fits as it is, and longer audio is split into
+    equal parts whose transcripts are joined in order.
     """
 
     def __init__(self, lang: str = "hi-IN") -> None:
         self._lang = lang
 
     def transcribe(self, audio: np.ndarray) -> str:
+        parts = max(1, math.ceil(len(audio) / (SARVAM_MAX_CLIP_S * SAMPLE_RATE)))
+        heard = [self._transcribe_clip(clip) for clip in np.array_split(audio, parts)]
+        return " ".join(text for text in heard if text)
+
+    def _transcribe_clip(self, audio: np.ndarray) -> str:
         import time
 
         import requests

@@ -5,6 +5,7 @@ from __future__ import annotations
 import wave
 
 import numpy as np
+import pytest
 
 from subtitle_checker.artifacts import (
     AudioKind,
@@ -14,6 +15,7 @@ from subtitle_checker.artifacts import (
     Verdict,
 )
 from subtitle_checker.match.asr import (
+    SAMPLE_RATE,
     _to_wav,
     check_asr,
     skipped_lines,
@@ -191,8 +193,9 @@ def test_to_wav_is_valid_pcm() -> None:
 
 
 class _Resp:
-    def __init__(self, status: int, headers: dict | None = None) -> None:
+    def __init__(self, status: int, headers: dict | None = None, text: str = " नमस्ते ") -> None:
         self.status_code = status
+        self.text = text
         self.headers = headers or {}
 
     def raise_for_status(self) -> None:
@@ -202,7 +205,7 @@ class _Resp:
             raise requests.HTTPError(str(self.status_code))
 
     def json(self) -> dict:
-        return {"transcript": " नमस्ते "}
+        return {"transcript": self.text}
 
 
 def test_sarvam_retries_on_429_then_succeeds(monkeypatch) -> None:
@@ -248,3 +251,51 @@ def test_retry_after_honours_header_then_backoff() -> None:
 
     assert _retry_after(_Resp(429, {"Retry-After": "7"}), attempt=0) == 7.0
     assert _retry_after(_Resp(429), attempt=2) == SARVAM_BACKOFF_S * 4
+
+
+def _post_recording_lengths(monkeypatch, transcripts):
+    """Fake the endpoint: note each clip's length, answer from the list."""
+    import requests
+
+    seconds = []
+
+    def fake_post(url, headers, files, data, timeout):
+        with wave.open(files["file"][1]) as w:
+            seconds.append(w.getnframes() / w.getframerate())
+        return _Resp(200, text=transcripts[len(seconds) - 1])
+
+    monkeypatch.setenv("SARVAM_API_KEY", "test-key")
+    monkeypatch.setattr(requests, "post", fake_post)
+    return seconds
+
+
+def test_sarvam_splits_audio_over_the_clip_limit(monkeypatch) -> None:
+    # The endpoint answers 400 to anything over 30 s; a long unsubtitled stretch
+    # (39.5 s on a real episode) used to end the whole run.
+    from subtitle_checker.match.asr import SarvamAsr
+
+    seconds = _post_recording_lengths(monkeypatch, ["पहला भाग", "दूसरा भाग"])
+    audio = np.zeros(int(39.5 * SAMPLE_RATE), dtype=np.float32)
+
+    assert SarvamAsr().transcribe(audio) == "पहला भाग दूसरा भाग"
+    assert len(seconds) == 2
+    assert max(seconds) < 30
+    assert sum(seconds) == pytest.approx(39.5)
+
+
+def test_sarvam_skips_silent_parts_when_joining(monkeypatch) -> None:
+    from subtitle_checker.match.asr import SarvamAsr
+
+    _post_recording_lengths(monkeypatch, ["पहला भाग", "", "तीसरा भाग"])
+    audio = np.zeros(80 * SAMPLE_RATE, dtype=np.float32)
+
+    assert SarvamAsr().transcribe(audio) == "पहला भाग तीसरा भाग"
+
+
+def test_sarvam_sends_a_normal_line_whole(monkeypatch) -> None:
+    from subtitle_checker.match.asr import SarvamAsr
+
+    seconds = _post_recording_lengths(monkeypatch, ["नमस्ते"])
+
+    assert SarvamAsr().transcribe(np.zeros(28 * SAMPLE_RATE, dtype=np.float32)) == "नमस्ते"
+    assert seconds == [28.0]
