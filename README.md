@@ -44,7 +44,8 @@ suggested correction.
   in plain words, and the full error goes to `app.log` in the app's
   `Subtitle Checker` folder (the "Open folder" button shows it). The video stays on
   the computer; only cropped subtitle images and short audio clips go to Sarvam.
-  A note appears when almost every line is flagged, because a wrong language
+  Subtitles at the bottom and at the top of the picture are read; credits, promos and
+  sound captions are skipped. A note appears when almost every line is flagged, because a wrong language
   setting looks like that. On the Mac, Quit from the Dock menu and Cmd-Q close the app.
   - Mac (Apple Silicon): `packaging/macos/build.sh` builds `Subtitle Checker.app`.
   - Windows (64-bit): the `windows` GitHub Actions workflow builds
@@ -76,7 +77,8 @@ Extras: `audio` (voice activity detection on onnxruntime), `asr` and `vision`
 
 ## Status
 
-Hindi and Marathi work end to end. 418 tests pass on macOS and on Windows (CI).
+Hindi and Marathi work end to end. 442 tests pass on Windows (CI).
+On macOS, the tests that draw subtitles into a video need an `ffmpeg` built with libass.
 
 This branch is the tip of a stack of reviewable branches. The branch-by-branch
 map is in the README on the fork's `main`.
